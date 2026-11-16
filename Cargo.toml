@@ -1,0 +1,10 @@
+[package]
+name = "SigmaOS-logical-volume-snapshotting"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "SigmaOS logical-volume-snapshotting component - filesystem"
+
+[lib]
+name = "logical_volume_snapshotting"
+path = "src/lib.rs"
