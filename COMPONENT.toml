@@ -3,7 +3,7 @@ name = "SigmaOS-logical-volume-snapshotting"
 tier = 2
 stability = "scaffold"
 language = "rust"
-description = "logical-volume-snapshotting component"
+description = "Logical Volume Snapshotting"
 upstream = []
 
 [contract]
