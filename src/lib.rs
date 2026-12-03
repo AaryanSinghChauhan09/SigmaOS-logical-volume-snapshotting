@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-logical-volume-snapshotting: logical volume snapshotting component model.
 //!
 //! Real implementation: volumes, events, validation, deterministic storage.
