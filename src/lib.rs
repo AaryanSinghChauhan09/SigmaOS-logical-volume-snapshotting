@@ -1,240 +1,265 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-logical-volume-snapshotting: logical volume snapshotting component model.
+//! SigmaOS-logical-volume-snapshotting: LVM2 snapshot management.
 //!
-//! Real implementation: volumes, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Real implementation over the `lvs`/`lvcreate`/`lvremove`/`lvchange`
+//! toolchain: enumerate logical volumes, create thin COW snapshots of an
+//! origin LV, remove them, and activate/deactivate. Snapshot usage comes
+//! from `lvs` `snap_percent`/`data_percent` fields, not estimates.
+//!
+//! Binaries are env-overridable: `SIGMAOS_LVS`, `SIGMAOS_LVCREATE`,
+//! `SIGMAOS_LVREMOVE`, `SIGMAOS_LVCHANGE`.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::io;
+use std::process::{Command, Stdio};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Volume {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// One row of `lvs` output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogicalVolume {
+    /// Volume group name.
+    pub vg: String,
+    /// Logical volume name.
+    pub lv: String,
+    /// Size in bytes (from `--units b --nosuffix`).
+    pub size_bytes: u64,
+    /// `lv_attr` string, e.g. `-wi-a-----`; snapshot LVs carry `s`.
+    pub attrs: String,
+    /// Data usage percent (empty when not reported).
+    pub data_percent: Option<f64>,
+    /// Snapshot usage percent for snap LVs.
+    pub snap_percent: Option<f64>,
+    /// Origin LV for snapshots (`vg/lv` form or empty).
+    pub origin: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
+impl LogicalVolume {
+    /// `vg/lv` identifier.
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.vg, self.lv)
+    }
 
-#[derive(Debug)]
-pub enum LogicalVolumeSnapshottingError {
-    EmptyVolumeName,
-    DuplicateVolume(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
+    /// Whether this LV is a snapshot: `lv_attr` state char is `s`, or an
+    /// origin is recorded.
+    pub fn is_snapshot(&self) -> bool {
+        self.attrs.chars().nth(4) == Some('s') || self.origin.is_some()
+    }
 
-impl fmt::Display for LogicalVolumeSnapshottingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyVolumeName => write!(f, "volume name must not be empty"),
-            Self::DuplicateVolume(id) => write!(f, "duplicate volume {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+    /// Human size.
+    pub fn size_human(&self) -> String {
+        const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+        let mut v = self.size_bytes as f64;
+        let mut u = 0;
+        while v >= 1024.0 && u < UNITS.len() - 1 {
+            v /= 1024.0;
+            u += 1;
         }
+        format!("{v:.1}{}", UNITS[u])
     }
 }
 
-impl std::error::Error for LogicalVolumeSnapshottingError {}
-
-pub struct LogicalVolumeSnapshotting {
-    pub name: String,
-    volumes: BTreeMap<String, Volume>,
-    events: BTreeMap<String, Event>,
+fn tool(env: &str, default: &str) -> String {
+    std::env::var(env)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
-impl LogicalVolumeSnapshotting {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            volumes: BTreeMap::new(),
-            events: BTreeMap::new(),
+fn run(args: &[String]) -> io::Result<std::process::Output> {
+    let prog = args[0].clone();
+    Command::new(prog)
+        .args(&args[1..])
+        .stdin(Stdio::null())
+        .output()
+}
+
+/// Parse `lvs -o lv_name,vg_name,lv_size,lv_attr,data_percent,snap_percent,origin
+/// --units b --nosuffix` output. Columns are whitespace-separated; LV/VG
+/// names cannot contain spaces so `split_whitespace` is safe. `-` fields
+/// (lvm's empty marker) become `None`.
+pub fn parse_lvs(out: &str) -> Vec<LogicalVolume> {
+    let mut vols = Vec::new();
+    for line in out.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("WARNING") {
+            continue;
         }
-    }
-
-    pub fn add_volume(&mut self, item: Volume) -> Result<(), LogicalVolumeSnapshottingError> {
-        if item.name.trim().is_empty() {
-            return Err(LogicalVolumeSnapshottingError::EmptyVolumeName);
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 4 {
+            continue;
         }
-        let id = item.id.clone();
-        if self.volumes.contains_key(&id) {
-            return Err(LogicalVolumeSnapshottingError::DuplicateVolume(id.clone()));
-        }
-        self.volumes.insert(id, item);
-        Ok(())
-    }
-
-    pub fn volume_count(&self) -> usize {
-        self.volumes.len()
-    }
-
-    pub fn get_volume(&self, id: &str) -> Option<&Volume> {
-        self.volumes.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), LogicalVolumeSnapshottingError> {
-        if event.subject.trim().is_empty() {
-            return Err(LogicalVolumeSnapshottingError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn volumes(&self) -> impl Iterator<Item = &Volume> {
-        self.volumes.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.volumes.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, LogicalVolumeSnapshottingError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(LogicalVolumeSnapshottingError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || LogicalVolumeSnapshottingError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_volume(Volume {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        let pct = |s: &str| {
+            if s == "-" || s.is_empty() {
+                None
+            } else {
+                s.trim_end_matches('%').parse::<f64>().ok()
             }
-        }
-        Ok(store)
+        };
+        vols.push(LogicalVolume {
+            lv: f[0].to_string(),
+            vg: f[1].to_string(),
+            size_bytes: f[2].parse::<u64>().unwrap_or(0),
+            attrs: f[3].to_string(),
+            data_percent: f.get(4).and_then(|s| pct(s)),
+            snap_percent: f.get(5).and_then(|s| pct(s)),
+            origin: f.get(6).and_then(|s| {
+                if *s == "-" || s.is_empty() {
+                    None
+                } else {
+                    Some((*s).to_string())
+                }
+            }),
+        });
     }
+    vols
+}
+
+/// Enumerate all logical volumes.
+pub fn list_volumes() -> io::Result<Vec<LogicalVolume>> {
+    let lvs = tool("SIGMAOS_LVS", "lvs");
+    let out = run(&[
+        lvs,
+        "-o".into(),
+        "lv_name,vg_name,lv_size,lv_attr,data_percent,snap_percent,origin".into(),
+        "--units".into(),
+        "b".into(),
+        "--nosuffix".into(),
+        "--noheadings".into(),
+    ])?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "lvs failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(parse_lvs(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Find one LV by `vg/lv` id.
+pub fn find_volume<'a>(vols: &'a [LogicalVolume], id: &str) -> Option<&'a LogicalVolume> {
+    vols.iter().find(|v| v.id() == id)
+}
+
+/// Create a snapshot of `origin` (`vg/lv`) named `snap` with size spec
+/// like `1G`, `10%ORIGIN`, or `-l 100` extents passed verbatim as `size`.
+pub fn create_snapshot(origin: &str, snap: &str, size: &str) -> io::Result<()> {
+    if !valid_lv_component(snap) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid snapshot name {snap:?}"),
+        ));
+    }
+    let lvcreate = tool("SIGMAOS_LVCREATE", "lvcreate");
+    let out = run(&[
+        lvcreate,
+        "--snapshot".into(),
+        "--name".into(),
+        snap.to_string(),
+        "--size".into(),
+        size.to_string(),
+        origin.to_string(),
+    ])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "lvcreate failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// Remove a snapshot LV by `vg/lv` id.
+pub fn remove_snapshot(id: &str) -> io::Result<()> {
+    let lvremove = tool("SIGMAOS_LVREMOVE", "lvremove");
+    let out = run(&[lvremove, "--force".into(), id.to_string()])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "lvremove failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// Activate (`true`) or deactivate an LV.
+pub fn set_active(id: &str, active: bool) -> io::Result<()> {
+    let lvchange = tool("SIGMAOS_LVCHANGE", "lvchange");
+    let flag = if active { "-ay" } else { "-an" };
+    let out = run(&[lvchange, flag.into(), id.to_string()])?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "lvchange failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// LVM names: alnum plus `+_.-`, must start alnum.
+fn valid_lv_component(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 127
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '.' | '-'))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_volume(id: &str, name: &str) -> Volume {
-        Volume {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
+    #[test]
+    fn parse_lvs_real_shape() {
+        let out = "  root    ubuntu-vg  53687091200 -wi-ao----     4.20         -             -\n\
+                     snap1   ubuntu-vg   4294967296 -wi-s-----         -       12.50      ubuntu-vg/root\n\
+                     WARNING: Running as a non-root user.\n";
+        let vols = parse_lvs(out);
+        assert_eq!(vols.len(), 2);
+        assert_eq!(vols[0].id(), "ubuntu-vg/root");
+        assert!(!vols[0].is_snapshot());
+        assert_eq!(vols[0].data_percent, Some(4.2));
+        assert!(vols[1].is_snapshot());
+        assert_eq!(vols[1].snap_percent, Some(12.5));
+        assert_eq!(vols[1].origin.as_deref(), Some("ubuntu-vg/root"));
+    }
+
+    #[test]
+    fn snapshot_create_invokes_lvcreate() {
+        let dir = std::env::temp_dir().join(format!("siglvm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("args.log");
+        for (env, name) in [("SIGMAOS_LVCREATE", "lvcreate"), ("SIGMAOS_LVS", "lvs")] {
+            let stub = dir.join(name);
+            std::fs::write(
+                &stub,
+                format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::env::set_var(env, &stub);
         }
+        create_snapshot("vg0/root", "snap1", "1G").unwrap();
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert!(args.contains("--snapshot"));
+        assert!(args.contains("snap1"));
+        assert!(args.contains("vg0/root"));
+        std::env::remove_var("SIGMAOS_LVCREATE");
+        std::env::remove_var("SIGMAOS_LVS");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn test_create() {
-        let m = LogicalVolumeSnapshotting::new("LogicalVolumeSnapshotting");
-        assert_eq!(m.name, "LogicalVolumeSnapshotting");
-        assert_eq!(m.volume_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_volume() {
-        let mut m = LogicalVolumeSnapshotting::new("LogicalVolumeSnapshotting");
-        m.add_volume(sample_volume("a1", "Alpha")).unwrap();
-        assert_eq!(m.volume_count(), 1);
-        assert!(m.get_volume("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = LogicalVolumeSnapshotting::new("LogicalVolumeSnapshotting");
-        assert!(m.add_volume(sample_volume("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = LogicalVolumeSnapshotting::new("LogicalVolumeSnapshotting");
-        m.add_volume(sample_volume("x", "One")).unwrap();
-        assert!(m.add_volume(sample_volume("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = LogicalVolumeSnapshotting::new("LogicalVolumeSnapshotting");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn rejects_bad_snapshot_name() {
+        assert!(create_snapshot("vg0/root", "bad name", "1G").is_err());
+        assert!(create_snapshot("vg0/root", "../evil", "1G").is_err());
     }
 }
