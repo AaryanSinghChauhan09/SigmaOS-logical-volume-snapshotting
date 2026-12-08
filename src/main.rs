@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-logical-volume-snapshotting — LVM2 snapshot CLI.
 //!
 //! Commands:
