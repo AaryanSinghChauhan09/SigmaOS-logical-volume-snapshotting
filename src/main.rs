@@ -19,9 +19,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-lvs-snapshot <command>\n\
+const USAGE: &str = "usage: sigmaos-lvs-snapshot <command>\n\
          \n\
          commands:\n\
          \x20 list [--snapshots]\n\
@@ -29,9 +27,16 @@ fn usage() -> ! {
          \x20 create <vg/lv-origin> <snap-name> <size>\n\
          \x20 remove <vg/lv-snap>\n\
          \x20 activate <vg/lv>\n\
-         \x20 deactivate <vg/lv>"
-    );
+         \x20 deactivate <vg/lv>";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn print_lv(v: &logical_volume_snapshotting::LogicalVolume) {
@@ -55,7 +60,7 @@ fn print_lv(v: &logical_volume_snapshotting::LogicalVolume) {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+        help();
     }
     let Some((cmd, rest)) = args.split_first() else {
         usage();
