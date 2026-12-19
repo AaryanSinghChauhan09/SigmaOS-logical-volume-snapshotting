@@ -1,6 +1,6 @@
 ---
 name: sigmaos-logical-volume-snapshotting-maintenance
-description: Maintain SigmaOS-logical-volume-snapshotting (system): Logical Volume Snapshotting
+description: "Maintain SigmaOS-logical-volume-snapshotting (system): Logical Volume Snapshotting"
 ---
 
 # SigmaOS-logical-volume-snapshotting Maintenance & Parity Skill
