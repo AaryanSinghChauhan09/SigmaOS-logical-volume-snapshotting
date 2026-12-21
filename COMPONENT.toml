@@ -7,7 +7,7 @@ description = "Logical Volume Snapshotting"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-logical-volume-snapshotting"]
 depends_on = []
 
 [maturity]
