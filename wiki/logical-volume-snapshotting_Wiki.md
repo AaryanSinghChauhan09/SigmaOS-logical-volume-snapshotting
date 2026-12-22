@@ -4,7 +4,7 @@ Logical Volume Snapshotting
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-logical-volume-snapshotting`
 - **Maturity:** Implemented
 - **Language:** rust
 
