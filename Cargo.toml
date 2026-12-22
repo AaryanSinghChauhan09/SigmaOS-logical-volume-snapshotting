@@ -3,7 +3,7 @@ name = "SigmaOS-logical-volume-snapshotting"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS logical-volume-snapshotting component - filesystem"
+description = "LVM2 snapshot management."
 
 [lib]
 name = "logical_volume_snapshotting"
