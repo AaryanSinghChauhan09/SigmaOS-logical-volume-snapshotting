@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Logical Volume Snapshotting
+- **Description:** LVM2 snapshot management.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-logical-volume-snapshotting` · Version `0.1.0` · Kind `filesystem` · Category `Filesystem`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

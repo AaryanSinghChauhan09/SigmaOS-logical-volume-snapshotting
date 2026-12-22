@@ -1,6 +1,6 @@
 # SigmaOS-logical-volume-snapshotting Component Wiki
 
-Logical Volume Snapshotting
+LVM2 snapshot management.
 
 ## Component contract
 

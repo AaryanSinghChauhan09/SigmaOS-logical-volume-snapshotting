@@ -1,6 +1,6 @@
 # SigmaOS-logical-volume-snapshotting
 
-- **Description:** Logical Volume Snapshotting
+- **Description:** LVM2 snapshot management.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~422 non-empty LOC
 - **Tests:** `tests/` present
