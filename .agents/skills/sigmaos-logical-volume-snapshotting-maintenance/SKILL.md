@@ -20,7 +20,7 @@ Use this skill whenever modifying `SigmaOS-logical-volume-snapshotting` code, te
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
 | **Tier** | Tier 2 |
-| **Provides** | "component" |
+| **Provides** | "sigmaos-logical-volume-snapshotting" |
 | **Depends on** | None declared |
 
 ## 2. Current Status
